@@ -1,0 +1,786 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ZOLYX</title>
+
+<style>
+html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: #111;
+    overflow: hidden;
+
+    display: flex;
+    justify-content: center;
+    align-items: center;
+}
+
+canvas {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+
+    background: black;
+
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+}
+</style>
+</head>
+<body>
+
+<canvas id="gameCanvas" width="320" height="200"></canvas>
+
+<script>
+
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+const width = canvas.width;
+const height = canvas.height;
+
+const HUD_HEIGHT = 12;
+
+// =====================================================
+// AUDIO
+// =====================================================
+
+const audioCtx = new (
+    window.AudioContext ||
+    window.webkitAudioContext
+)();
+
+function beep(freq, duration, type="square", volume=0.03) {
+
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+
+    osc.type = type;
+    osc.frequency.value = freq;
+
+    gain.gain.value = volume;
+
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+
+    osc.start();
+
+    osc.stop(audioCtx.currentTime + duration);
+}
+
+function soundDraw() {
+    beep(900, 0.015, "square", 0.01);
+}
+
+function soundFill() {
+    beep(300, 0.08);
+    setTimeout(() => beep(500, 0.08), 60);
+    setTimeout(() => beep(800, 0.10), 120);
+}
+
+function soundDeath() {
+
+    beep(800, 0.12);
+
+    setTimeout(() => beep(600, 0.12), 60);
+    setTimeout(() => beep(400, 0.12), 120);
+    setTimeout(() => beep(200, 0.18), 180);
+}
+
+function soundStart() {
+    beep(300, 0.08);
+    setTimeout(() => beep(600, 0.08), 80);
+    setTimeout(() => beep(900, 0.12), 160);
+}
+
+// =====================================================
+// COLOURS
+// =====================================================
+
+const blueColor = [0,0,255,255];
+const whiteColor = [255,255,255,255];
+const blackColor = [0,0,0,255];
+
+// =====================================================
+// GAME
+// =====================================================
+
+let grid = new Uint8Array(width * height);
+
+let level = 1;
+let lives = 3;
+let score = 0;
+let fillPercentage = 0;
+
+let gameState = "title";
+let gameOverTimer = 0;
+let deathCooldown = 0;
+
+const TOTAL_PLAYABLE_PIXELS =
+    (width - 4) * ((height - HUD_HEIGHT) - 4);
+
+let player = {};
+
+let enemiesBlack = [];
+let enemiesBlue = [];
+
+let keys = {};
+
+window.addEventListener('keydown', e => {
+
+    keys[e.key] = true;
+
+    // unlock audio
+    if (audioCtx.state === "suspended") {
+        audioCtx.resume();
+    }
+});
+
+window.addEventListener('keyup', e => {
+    keys[e.key] = false;
+});
+
+function idx(x, y) {
+    return y * width + x;
+}
+
+// =====================================================
+// INIT
+// =====================================================
+
+function initLevel() {
+
+    grid.fill(0);
+
+    fillPercentage = 0;
+
+    // blue border
+    for (let y = HUD_HEIGHT; y < height; y++) {
+
+        for (let x = 0; x < width; x++) {
+
+            if (
+                x < 2 ||
+                x > width - 3 ||
+                y < HUD_HEIGHT + 2 ||
+                y > height - 3
+            ) {
+                grid[idx(x,y)] = 1;
+            }
+        }
+    }
+
+    player = {
+
+        x: Math.floor(width / 2),
+        y: HUD_HEIGHT + 1,
+
+        safeX: Math.floor(width / 2),
+        safeY: HUD_HEIGHT + 1,
+
+        isDrawing: false
+    };
+
+    // =================================================
+    // BLACK ENEMIES
+    // =================================================
+
+    enemiesBlack = [];
+
+    let blackEnemyCount =
+        gameState === "title"
+            ? 29
+            : level + 2;
+
+    for (let i = 0; i < blackEnemyCount; i++) {
+
+        enemiesBlack.push({
+
+            x: Math.floor(Math.random() * (width - 100)) + 50,
+
+            y: Math.floor(
+                Math.random() *
+                (height - HUD_HEIGHT - 80)
+            ) + HUD_HEIGHT + 40,
+
+            dx: Math.random() > 0.5 ? 1 : -1,
+            dy: Math.random() > 0.5 ? 1 : -1
+        });
+    }
+
+    // =================================================
+    // BLUE ENEMIES
+    // =================================================
+
+    enemiesBlue = [
+
+        {
+            x: Math.floor(width / 2),
+            y: height - 2,
+
+            dx: -1,
+            dy: -1
+        },
+
+        {
+            x: Math.floor(width / 2),
+            y: height - 2,
+
+            dx: 1,
+            dy: -1
+        }
+    ];
+}
+
+// =====================================================
+// PLAYER
+// =====================================================
+
+function resetPlayerPosition() {
+
+    player.x = player.safeX;
+    player.y = player.safeY;
+
+    player.isDrawing = false;
+
+    for (let i = 0; i < grid.length; i++) {
+
+        if (grid[i] === 2) {
+            grid[i] = 0;
+        }
+    }
+}
+
+function loseLife() {
+
+    if (deathCooldown > 0) return;
+
+    deathCooldown = 30;
+
+    if (gameState !== "playing") return;
+
+    soundDeath();
+
+    lives--;
+
+    if (lives <= 0) {
+
+        gameState = "gameover";
+        gameOverTimer = Date.now();
+
+        return;
+    }
+
+    resetPlayerPosition();
+}
+
+function startGame() {
+
+    level = 1;
+    lives = 3;
+    score = 0;
+
+    gameState = "playing";
+
+    soundStart();
+
+    initLevel();
+}
+
+// =====================================================
+// UPDATE
+// =====================================================
+
+function update() {
+
+    if (gameState === "title") {
+
+        if (keys[' '] || keys['Enter']) {
+            startGame();
+        }
+
+        updateEnemiesOnly();
+        return;
+    }
+
+    if (gameState === "gameover") {
+
+        updateEnemiesOnly();
+
+        if (
+            Date.now() - gameOverTimer > 500 &&
+            (
+                keys[' '] ||
+                keys['Enter'] ||
+                keys['ArrowUp'] ||
+                keys['ArrowDown'] ||
+                keys['ArrowLeft'] ||
+                keys['ArrowRight']
+            )
+        ) {
+
+            gameState = "title";
+            initLevel();
+        }
+
+        return;
+    }
+
+    updateGameplay();
+}
+
+function updateEnemiesOnly() {
+
+    // black enemies
+    enemiesBlack.forEach(enemy => {
+
+        let nextX = enemy.x + enemy.dx;
+        let nextY = enemy.y + enemy.dy;
+
+        let next = idx(nextX, nextY);
+
+        if (grid[next] !== 0) {
+
+            enemy.dx *= -1;
+            enemy.dy *= -1;
+
+        } else {
+
+            enemy.x = nextX;
+            enemy.y = nextY;
+        }
+    });
+
+    // blue enemies
+    updateBlueEnemies(false);
+}
+
+function updateGameplay() {
+
+    if (deathCooldown > 0) {
+        deathCooldown--;
+    }
+
+    let moved = false;
+
+    let prevX = player.x;
+    let prevY = player.y;
+
+    if (keys['ArrowUp'] && player.y > HUD_HEIGHT) {
+        player.y--;
+        moved = true;
+    }
+    else if (keys['ArrowDown'] && player.y < height - 1) {
+        player.y++;
+        moved = true;
+    }
+    else if (keys['ArrowLeft'] && player.x > 0) {
+        player.x--;
+        moved = true;
+    }
+    else if (keys['ArrowRight'] && player.x < width - 1) {
+        player.x++;
+        moved = true;
+    }
+
+    if (moved) {
+
+        let current = idx(player.x, player.y);
+
+        if (grid[current] === 0) {
+
+            if (!player.isDrawing) {
+                player.isDrawing = true;
+            }
+
+            soundDraw();
+
+            grid[current] = 2;
+        }
+
+        else if (grid[current] === 1) {
+
+            player.safeX = player.x;
+            player.safeY = player.y;
+
+            if (player.isDrawing) {
+
+                player.isDrawing = false;
+
+                soundFill();
+
+                commitLine();
+            }
+        }
+
+        else if (grid[current] === 2) {
+
+            loseLife();
+            return;
+        }
+    }
+
+    // ================================================
+    // BLACK ENEMIES
+    // ================================================
+
+    enemiesBlack.forEach(enemy => {
+
+        let nextX = enemy.x + enemy.dx;
+        let nextY = enemy.y + enemy.dy;
+
+        let next = idx(nextX, nextY);
+
+        // hit active line
+        if (
+            grid[next] === 2 ||
+            grid[idx(nextX, enemy.y)] === 2 ||
+            grid[idx(enemy.x, nextY)] === 2
+        ) {
+            loseLife();
+            return;
+        }
+
+        if (grid[next] === 1 || grid[next] === 2) {
+
+            let bounceX =
+                grid[idx(nextX, enemy.y)] !== 0;
+
+            let bounceY =
+                grid[idx(enemy.x, nextY)] !== 0;
+
+            if (bounceX) enemy.dx *= -1;
+            if (bounceY) enemy.dy *= -1;
+
+            if (!bounceX && !bounceY) {
+
+                enemy.dx *= -1;
+                enemy.dy *= -1;
+            }
+
+        } else {
+
+            enemy.x = nextX;
+            enemy.y = nextY;
+        }
+
+        if (
+            enemy.x === player.x &&
+            enemy.y === player.y
+        ) {
+            loseLife();
+        }
+    });
+
+    // ================================================
+    // BLUE ENEMIES
+    // ================================================
+
+    updateBlueEnemies(true);
+}
+
+function updateBlueEnemies(checkPlayer) {
+
+    enemiesBlue.forEach(enemy => {
+
+        let nextX = enemy.x + enemy.dx;
+        let nextY = enemy.y + enemy.dy;
+
+        // horizontal bounce
+        if (
+            nextX < 0 ||
+            nextX >= width ||
+            grid[idx(nextX, enemy.y)] === 0
+        ) {
+            enemy.dx *= -1;
+        }
+
+        // vertical bounce
+        if (
+            nextY < HUD_HEIGHT ||
+            nextY >= height ||
+            grid[idx(enemy.x, nextY)] === 0
+        ) {
+            enemy.dy *= -1;
+        }
+
+        enemy.x += enemy.dx;
+        enemy.y += enemy.dy;
+
+        if (
+            checkPlayer &&
+            enemy.x === player.x &&
+            enemy.y === player.y
+        ) {
+            loseLife();
+        }
+    });
+}
+
+// =====================================================
+// FILL
+// =====================================================
+
+function commitLine() {
+
+    let newlyFilled = 0;
+
+    for (let i = 0; i < grid.length; i++) {
+
+        if (grid[i] === 2) {
+
+            grid[i] = 1;
+            newlyFilled++;
+        }
+    }
+
+    let visited = new Uint8Array(width * height);
+
+    for (let i = 0; i < grid.length; i++) {
+
+        if (grid[i] === 0 && !visited[i]) {
+
+            let queue = [i];
+            let region = [i];
+
+            visited[i] = 1;
+
+            let hasEnemy = false;
+
+            let head = 0;
+
+            while (head < queue.length) {
+
+                let curr = queue[head++];
+
+                let cx = curr % width;
+                let cy = Math.floor(curr / width);
+
+                for (let e of enemiesBlack) {
+
+                    if (e.x === cx && e.y === cy) {
+                        hasEnemy = true;
+                    }
+                }
+
+                let neighbors = [
+                    curr - width,
+                    curr + width,
+                    curr - 1,
+                    curr + 1
+                ];
+
+                for (let n of neighbors) {
+
+                    if (
+                        n >= 0 &&
+                        n < grid.length &&
+                        grid[n] === 0 &&
+                        !visited[n]
+                    ) {
+
+                        if (
+                            Math.abs((n % width) - cx) > 1
+                        ) continue;
+
+                        visited[n] = 1;
+
+                        queue.push(n);
+                        region.push(n);
+                    }
+                }
+            }
+
+            if (!hasEnemy) {
+
+                for (let p of region) {
+                    grid[p] = 1;
+                }
+
+                newlyFilled += region.length;
+            }
+        }
+    }
+
+    score += newlyFilled * level;
+
+    calculatePercentage();
+}
+
+function calculatePercentage() {
+
+    let blue = 0;
+
+    for (let i = 0; i < grid.length; i++) {
+
+        if (grid[i] === 1) blue++;
+    }
+
+    let borderPixels =
+        (width * height) - TOTAL_PLAYABLE_PIXELS;
+
+    let filled = blue - borderPixels;
+
+    fillPercentage =
+        Math.floor(
+            (filled / TOTAL_PLAYABLE_PIXELS) * 100
+        );
+
+    if (fillPercentage >= 75) {
+
+        level++;
+
+        score += 1000 * level;
+
+        soundFill();
+
+        initLevel();
+    }
+}
+
+// =====================================================
+// DRAW
+// =====================================================
+
+function draw() {
+
+    const imgData = ctx.createImageData(width, height);
+    const data = imgData.data;
+
+    for (let i = 0; i < grid.length; i++) {
+
+        let p = i * 4;
+
+        if (grid[i] === 1) {
+
+            data[p] = blueColor[0];
+            data[p+1] = blueColor[1];
+            data[p+2] = blueColor[2];
+            data[p+3] = 255;
+
+        } else if (grid[i] === 2) {
+
+            data[p] = 255;
+            data[p+1] = 255;
+            data[p+2] = 255;
+            data[p+3] = 255;
+
+        } else {
+
+            data[p] = 0;
+            data[p+1] = 0;
+            data[p+2] = 0;
+            data[p+3] = 255;
+        }
+    }
+
+    const drawPixel = (x, y, c) => {
+
+        let p = idx(x,y) * 4;
+
+        data[p] = c[0];
+        data[p+1] = c[1];
+        data[p+2] = c[2];
+        data[p+3] = 255;
+    };
+
+    enemiesBlack.forEach(e =>
+        drawPixel(e.x, e.y, whiteColor)
+    );
+
+    enemiesBlue.forEach(e =>
+        drawPixel(e.x, e.y, whiteColor)
+    );
+
+    if (gameState === "playing") {
+        drawPixel(player.x, player.y, whiteColor);
+    }
+
+    ctx.putImageData(imgData, 0, 0);
+
+    // HUD
+    ctx.fillStyle = "black";
+    ctx.fillRect(0, 0, width, HUD_HEIGHT);
+
+    ctx.fillStyle = "white";
+    ctx.font = "10px monospace";
+    ctx.textBaseline = "top";
+
+    if (gameState === "title") {
+
+        ctx.textAlign = "center";
+
+        ctx.fillText(
+            "ZOLYX",
+            width / 2,
+            1
+        );
+
+    } else {
+
+        ctx.textAlign = "left";
+        ctx.fillText(`LEVEL ${level}`, 4, 1);
+
+        ctx.textAlign = "center";
+        ctx.fillText(`SCORE ${score}`, width / 2, 1);
+
+        ctx.textAlign = "right";
+        ctx.fillText(
+            `LIVES ${lives}   ${fillPercentage}%`,
+            width - 4,
+            1
+        );
+    }
+
+    // GAME OVER
+    if (gameState === "gameover") {
+
+        ctx.fillStyle = "white";
+
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+
+        ctx.font = "18px monospace";
+
+        ctx.fillText(
+            "GAME OVER",
+            width / 2,
+            height / 2
+        );
+
+        ctx.font = "10px monospace";
+
+        ctx.fillText(
+            "PRESS A KEY",
+            width / 2,
+            height / 2 + 20
+        );
+    }
+}
+
+// =====================================================
+// LOOP
+// =====================================================
+
+function gameLoop() {
+
+    update();
+    draw();
+
+    setTimeout(() => {
+
+        requestAnimationFrame(gameLoop);
+
+    }, 1000 / 60);
+}
+
+initLevel();
+requestAnimationFrame(gameLoop);
+
+</script>
+</body>
+</html>
